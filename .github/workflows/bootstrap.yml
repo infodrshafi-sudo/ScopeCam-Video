@@ -1,0 +1,55 @@
+name: Set up ScopeCam repository and build APK
+
+on:
+  push:
+    paths:
+      - 'ScopeCam-Video-GitHub-Repository.zip'
+      - '.github/workflows/bootstrap.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  setup-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract project into repository root
+        run: |
+          unzip -q ScopeCam-Video-GitHub-Repository.zip -d /tmp/scopecam
+          cp -a /tmp/scopecam/ScopeCam-Video-Repository/. .
+          rm -f ScopeCam-Video-GitHub-Repository.zip
+          rm -f .github/workflows/bootstrap.yml
+          chmod +x ./gradlew
+
+      - name: Save the extracted project files to GitHub
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Add ScopeCam Android project source" || echo "No source changes to commit"
+          git push
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Run tests and build APK
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScopeCam-APK
+          path: build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+          
