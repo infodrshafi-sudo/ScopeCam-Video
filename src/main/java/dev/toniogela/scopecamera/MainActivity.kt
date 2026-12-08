@@ -306,9 +306,23 @@ class MainActivity : Activity() {
         override fun onCameraOpen(device: UsbDevice) {
             val h = uvc ?: return
             val sizes = h.supportedSizeList.orEmpty()
-                .sortedWith(compareBy<Size>({ it.type != UVCCamera.UVC_VS_FRAME_MJPEG }, { -it.width * it.height }))
-            // Raw YUYV saturates USB 2.0 at high resolutions (5 fps on the borescope); start on the biggest MJPEG.
-            sizes.firstOrNull()?.takeIf { !same(it, h.previewSize) }?.let(h::setPreviewSize)
+                .sortedWith(
+                    compareByDescending<Size> { it.width.toLong() * it.height.toLong() }
+                        .thenBy { it.type != UVCCamera.UVC_VS_FRAME_MJPEG }
+                        .thenByDescending { it.fps }
+                )
+
+            // This Lightswim camera is advertised as 1920x1440 (2 MP). Select that mode
+            // automatically when the camera actually advertises it; prefer MJPEG at the
+            // same resolution because it is much more USB-bandwidth efficient than YUYV.
+            // If 1920x1440 is not exposed by this particular camera/firmware, use the
+            // highest-resolution mode the UVC device reports, with MJPEG as the tie-breaker.
+            val bestSize = sizes.firstOrNull {
+                it.width == 1920 && it.height == 1440 && it.type == UVCCamera.UVC_VS_FRAME_MJPEG
+            } ?: sizes.firstOrNull { it.width == 1920 && it.height == 1440 }
+                ?: sizes.firstOrNull()
+
+            bestSize?.takeIf { !same(it, h.previewSize) }?.let(h::setPreviewSize)
             h.startPreview()
             h.previewSize?.let { uvcView.setAspectRatio(it.width, it.height) }
             h.addSurface(uvcView.holder.surface, false)
