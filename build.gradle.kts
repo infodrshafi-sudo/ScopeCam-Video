@@ -11,8 +11,8 @@ android {
         applicationId = "dev.toniogela.scopecamera"
         minSdk = 30 // WindowInsetsController for immersive fullscreen
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         // Phones are ARM; x86 only matters for emulators and a few Chromebooks, and its native libs doubled the APK.
         ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
     }

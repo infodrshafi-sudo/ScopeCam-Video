@@ -1,0 +1,4 @@
+Added a vertical 0–360° camera rotation slider on the left side.
+Added a 90° quick-rotation button below the slider.
+Updated the app icon with the supplied laryngoscope artwork.
+Captured still images and supercamera video follow the selected rotation.

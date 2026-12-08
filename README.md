@@ -64,3 +64,10 @@ The APK must be tested with the actual USB camera and Android phone. USB camera 
 ## License and attribution
 
 This project retains the original Apache-2.0 license and notices. See [LICENSE](LICENSE) and [NOTICE](NOTICE). UVCAndroid is separately licensed under Apache-2.0: https://github.com/shiyinghan/UVCAndroid.
+
+
+## Camera orientation controls
+
+The live preview includes a vertical 0–360° rotation slider on the left and a 90° step button below it. The selected angle is applied to the UVC preview and the vendor JPEG preview. Captured still images are saved with the selected rotation. Supercamera video is encoded with the rotation selected when recording starts; UVC video is saved with matching orientation metadata.
+
+The launcher icon uses the supplied laryngoscope artwork.
