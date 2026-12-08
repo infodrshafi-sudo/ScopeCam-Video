@@ -117,8 +117,8 @@ class MainActivity : Activity() {
         }
         captureControls = LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            orientation = LinearLayout.HORIZONTAL
-            addView(screenshotButton, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(18) })
+            orientation = LinearLayout.VERTICAL
+            addView(screenshotButton, LinearLayout.LayoutParams(dp(56), dp(56)).apply { bottomMargin = dp(18) })
             addView(recordButton, LinearLayout.LayoutParams(dp(56), dp(56)))
             visibility = View.GONE
         }
@@ -133,15 +133,29 @@ class MainActivity : Activity() {
                 insets
             }
         }
-        setContentView(FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+        val previewContainer = FrameLayout(this).apply {
             addView(uvcView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
             addView(imageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             addView(controls, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
-            addView(captureControls, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dp(24)
-            })
+        }
+        val capturePanel = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(captureControls, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            setOnApplyWindowInsetsListener { v, insets ->
+                val i = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(0, i.top, i.right, i.bottom)
+                insets
+            }
+        }
+        val mainContent = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(previewContainer, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+            addView(capturePanel, LinearLayout.LayoutParams(dp(92), LayoutParams.MATCH_PARENT))
+        }
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(mainContent, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         })
 
         // Immersive fullscreen: draw edge to edge (also under the camera cutout), bars come back on swipe.
