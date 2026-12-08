@@ -1,0 +1,1 @@
+Updated the app launcher icon with the supplied laryngoscope artwork.

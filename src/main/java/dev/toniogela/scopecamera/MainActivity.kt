@@ -11,9 +11,6 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.graphics.Bitmap
-import android.graphics.Matrix
-import java.io.ByteArrayOutputStream
 import android.net.Uri
 import android.graphics.Color
 import android.hardware.usb.UsbDevice
@@ -65,11 +62,7 @@ class MainActivity : Activity() {
     private lateinit var screenshotButton: ImageButton
     private lateinit var recordButton: ImageButton
     private lateinit var captureControls: LinearLayout
-    private lateinit var rotationSlider: VerticalRotationSlider
-    private lateinit var rotationValue: TextView
 
-    @Volatile private var cameraRotationDegrees = 0
-    @Volatile private var uvcRecordingRotation = 0
     @Volatile private var isRecording = false
     @Volatile private var recordingMode: RecordingMode? = null
     private var uvcRecordingFile: File? = null
@@ -140,51 +133,6 @@ class MainActivity : Activity() {
                 insets
             }
         }
-
-        rotationValue = TextView(this).apply {
-            text = "0°"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            gravity = Gravity.CENTER
-            contentDescription = "Current camera rotation"
-        }
-        rotationSlider = VerticalRotationSlider(this).apply {
-            setRotationDegrees(cameraRotationDegrees)
-            onRotationChanged = { degrees -> applyCameraRotation(degrees) }
-            contentDescription = "Vertical camera rotation slider, 0 to 360 degrees"
-        }
-        val rotate90Button = TextView(this).apply {
-            text = "90°"
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setBackgroundColor(0xFF147FC1.toInt())
-            contentDescription = "Rotate camera by 90 degrees"
-            setOnClickListener { applyCameraRotation((cameraRotationDegrees + 90) % 360) }
-        }
-        val rotationPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(0xFF071D2B.toInt())
-            addView(TextView(this@MainActivity).apply {
-                text = "ROTATE"
-                textSize = 10f
-                setTextColor(0xFFB8DDF3.toInt())
-                gravity = Gravity.CENTER
-            }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(30)))
-            addView(rotationValue, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(24)))
-            addView(rotationSlider, LinearLayout.LayoutParams(dp(64), 0, 1f))
-            addView(rotate90Button, LinearLayout.LayoutParams(dp(58), dp(52)).apply {
-                topMargin = dp(6)
-                bottomMargin = dp(14)
-            })
-            setOnApplyWindowInsetsListener { v, insets ->
-                val i = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                v.setPadding(i.left, i.top, 0, i.bottom)
-                insets
-            }
-        }
-
         val previewContainer = FrameLayout(this).apply {
             addView(uvcView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
             addView(imageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -202,7 +150,6 @@ class MainActivity : Activity() {
         }
         val mainContent = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(rotationPanel, LinearLayout.LayoutParams(dp(76), LayoutParams.MATCH_PARENT))
             addView(previewContainer, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
             addView(capturePanel, LinearLayout.LayoutParams(dp(92), LayoutParams.MATCH_PARENT))
         }
@@ -344,7 +291,6 @@ class MainActivity : Activity() {
             return
         }
         superCam = cam
-        imageView.rotation = cameraRotationDegrees.toFloat()
         imageView.visibility = View.VISIBLE
         showCaptureControls(true)
         showStatus(null)
@@ -377,7 +323,6 @@ class MainActivity : Activity() {
                 ?: sizes.firstOrNull()
 
             bestSize?.takeIf { !same(it, h.previewSize) }?.let(h::setPreviewSize)
-            applyUvcPreviewRotation(h, cameraRotationDegrees)
             h.startPreview()
             h.previewSize?.let { uvcView.setAspectRatio(it.width, it.height) }
             h.addSurface(uvcView.holder.surface, false)
@@ -457,7 +402,6 @@ class MainActivity : Activity() {
             val options = VideoCapture.OutputFileOptions.Builder(file).build()
             uvcRecordingFile = file
             recordingMode = RecordingMode.UVC
-            uvcRecordingRotation = cameraRotationDegrees
             isRecording = true
             updateRecordingButton()
             helper.startRecording(options, object : VideoCapture.OnVideoCaptureCallback {
@@ -471,7 +415,7 @@ class MainActivity : Activity() {
                     recordingMode = null
                     isRecording = false
                     runOnUiThread { updateRecordingButton() }
-                    publishVideo(savedFile, uvcRecordingRotation)
+                    publishVideo(savedFile)
                 }
 
                 override fun onError(videoCaptureError: Int, message: String, cause: Throwable?) {
@@ -502,14 +446,14 @@ class MainActivity : Activity() {
         }
         val file = newTemporaryVideoFile()
         try {
-            val recorder = JpegVideoRecorder(file, firstFrame, cameraRotationDegrees) { result ->
+            val recorder = JpegVideoRecorder(file, firstFrame) { result ->
                 runOnUiThread {
                     superVideoRecorder = null
                     recordingMode = null
                     isRecording = false
                     updateRecordingButton()
                     result.fold(
-                        onSuccess = { savedFile -> publishVideo(savedFile, 0) },
+                        onSuccess = ::publishVideo,
                         onFailure = {
                             file.delete()
                             toast("Video recording failed: ${it.message}")
@@ -548,7 +492,7 @@ class MainActivity : Activity() {
         return File(directory, name)
     }
 
-    private fun publishVideo(file: File, orientationDegrees: Int = 0) {
+    private fun publishVideo(file: File) {
         Thread {
             var uri: Uri? = null
             try {
@@ -558,7 +502,6 @@ class MainActivity : Activity() {
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                     put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/ScopeCam")
                     put(MediaStore.Video.Media.IS_PENDING, 1)
-                    put(MediaStore.Video.Media.ORIENTATION, ((orientationDegrees % 360 + 360) % 360 / 90) * 90)
                 }
                 uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                     ?: throw IOException("Could not create video in MediaStore")
@@ -575,25 +518,6 @@ class MainActivity : Activity() {
                 runOnUiThread { toast("Could not save video: ${error.message}") }
             }
         }.start()
-    }
-
-    private fun applyCameraRotation(degrees: Int) {
-        val normalized = ((degrees % 360) + 360) % 360
-        cameraRotationDegrees = normalized
-        if (::rotationSlider.isInitialized) rotationSlider.setRotationDegrees(normalized)
-        if (::rotationValue.isInitialized) rotationValue.text = "${normalized}°"
-        if (::imageView.isInitialized) imageView.rotation = normalized.toFloat()
-        uvc?.let { helper -> applyUvcPreviewRotation(helper, normalized) }
-    }
-
-    private fun applyUvcPreviewRotation(helper: ICameraHelper, degrees: Int) {
-        runCatching {
-            val config = helper.getPreviewConfig()
-            config.setRotation(degrees)
-            helper.setPreviewConfig(config)
-        }.onFailure {
-            runOnUiThread { toast("Could not rotate UVC preview: ${it.message}") }
-        }
     }
 
     private fun showCaptureControls(visible: Boolean) {
@@ -621,55 +545,17 @@ class MainActivity : Activity() {
         val h = uvc ?: return
         val options = IImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, photoValues()).build()
         h.takePicture(options, object : IImageCapture.OnImageCaptureCallback {
-            override fun onImageSaved(outputFileResults: IImageCapture.OutputFileResults) {
-                outputFileResults.savedUri?.let { rotateSavedPhoto(it, cameraRotationDegrees) }
-                runOnUiThread { toast("Photo saved") }
-            }
+            override fun onImageSaved(outputFileResults: IImageCapture.OutputFileResults) { runOnUiThread { toast("Photo saved") } }
             override fun onError(imageCaptureError: Int, message: String, cause: Throwable?) { runOnUiThread { toast("Photo failed: $message") } }
         })
     }
 
     private fun saveJpeg(jpeg: ByteArray) {
         val saved = runCatching {
-            val outputBytes = rotateJpegBytes(jpeg, cameraRotationDegrees)
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, photoValues())!!
-            contentResolver.openOutputStream(uri)!!.use { it.write(outputBytes) }
+            contentResolver.openOutputStream(uri)!!.use { it.write(jpeg) }
         }
         runOnUiThread { toast(if (saved.isSuccess) "Photo saved" else "Photo failed: ${saved.exceptionOrNull()?.message}") }
-    }
-
-    private fun rotateJpegBytes(jpeg: ByteArray, degrees: Int): ByteArray {
-        val normalized = ((degrees % 360) + 360) % 360
-        if (normalized == 0) return jpeg
-        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
-            ?: throw IOException("Could not decode camera image")
-        val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
-        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        val output = ByteArrayOutputStream()
-        rotated.compress(Bitmap.CompressFormat.JPEG, 95, output)
-        if (rotated !== bitmap) rotated.recycle()
-        bitmap.recycle()
-        return output.toByteArray()
-    }
-
-    private fun rotateSavedPhoto(uri: Uri, degrees: Int) {
-        val normalized = ((degrees % 360) + 360) % 360
-        if (normalized == 0) return
-        Thread {
-            runCatching {
-                val source = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                    ?: throw IOException("Could not read captured photo")
-                val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
-                val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-                contentResolver.openOutputStream(uri, "wt")?.use {
-                    if (!rotated.compress(Bitmap.CompressFormat.JPEG, 95, it)) {
-                        throw IOException("Could not rotate captured photo")
-                    }
-                } ?: throw IOException("Could not update captured photo")
-                if (rotated !== source) rotated.recycle()
-                source.recycle()
-            }.onFailure { error -> runOnUiThread { toast("Photo rotation failed: ${error.message}") } }
-        }.start()
     }
 
     private fun photoValues() = ContentValues().apply {

@@ -23,12 +23,10 @@ import android.os.HandlerThread
 class JpegVideoRecorder(
     private val outputFile: File,
     firstFrame: ByteArray,
-    rotationDegrees: Int = 0,
     private val onFinished: (Result<File>) -> Unit,
 ) {
     private val width: Int
     private val height: Int
-    private val rotationDegrees = ((rotationDegrees % 360) + 360) % 360
     private val codec: MediaCodec
     private val inputSurface: Surface
     private val muxer: MediaMuxer
@@ -46,11 +44,8 @@ class JpegVideoRecorder(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(firstFrame, 0, firstFrame.size, bounds)
         require(bounds.outWidth > 1 && bounds.outHeight > 1) { "Cannot read camera frame dimensions" }
-        val sourceWidth = bounds.outWidth and -2
-        val sourceHeight = bounds.outHeight and -2
-        val swapsDimensions = rotationDegrees == 90 || rotationDegrees == 270
-        width = if (swapsDimensions) sourceHeight else sourceWidth
-        height = if (swapsDimensions) sourceWidth else sourceHeight
+        width = bounds.outWidth and -2
+        height = bounds.outHeight and -2
         require(width > 0 && height > 0) { "Invalid camera frame dimensions" }
         outputFile.parentFile?.mkdirs()
 
@@ -104,25 +99,7 @@ class JpegVideoRecorder(
         try {
             canvas = inputSurface.lockCanvas(null)
             canvas.drawColor(Color.BLACK)
-
-            val radians = Math.toRadians(rotationDegrees.toDouble())
-            val rotatedBoundsWidth = kotlin.math.abs(bitmap.width * kotlin.math.cos(radians)) +
-                kotlin.math.abs(bitmap.height * kotlin.math.sin(radians))
-            val rotatedBoundsHeight = kotlin.math.abs(bitmap.width * kotlin.math.sin(radians)) +
-                kotlin.math.abs(bitmap.height * kotlin.math.cos(radians))
-            val scale = minOf(width / rotatedBoundsWidth, height / rotatedBoundsHeight)
-
-            canvas.save()
-            canvas.translate(width / 2f, height / 2f)
-            canvas.rotate(rotationDegrees.toFloat())
-            canvas.scale(scale.toFloat(), scale.toFloat())
-            canvas.drawBitmap(
-                bitmap,
-                -bitmap.width / 2f,
-                -bitmap.height / 2f,
-                Paint(Paint.FILTER_BITMAP_FLAG),
-            )
-            canvas.restore()
+            canvas.drawBitmap(bitmap, null, android.graphics.Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
         } finally {
             if (canvas != null) inputSurface.unlockCanvasAndPost(canvas)
             bitmap.recycle()
