@@ -1,0 +1,19 @@
+<p>ScopeCam is a minimal viewer for USB borescopes, endoscopes, inspection cameras and digital microscopes. It is based on the ScopeCam source project and keeps its existing camera support and controls.</p>
+
+<p><b>Supported cameras</b></p>
+<ul>
+<li><b>Standard USB (UVC) cameras</b>: borescopes, endoscopes and webcams. The app defaults to the largest available MJPEG preview mode and allows manual resolution/format selection.</li>
+<li><b>Geek Szitman Supercamera</b> microscopes and endoscopes (USB IDs 0329:2022 and 2ce3:3828).</li>
+</ul>
+
+<p><b>Features</b></p>
+<ul>
+<li>USB camera attach detection and permission handling</li>
+<li>Fullscreen live preview and orientation lock/unlock</li>
+<li>Existing physical camera shutter button photo capture</li>
+<li>On-screen screenshot capture to Pictures/ScopeCam</li>
+<li>Silent MP4 video recording to Movies/ScopeCam</li>
+<li>No microphone permission, internet permission, accounts or tracking</li>
+</ul>
+
+<p>Your phone needs USB host (OTG) support.</p>
