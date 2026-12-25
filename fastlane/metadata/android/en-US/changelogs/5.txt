@@ -1,0 +1,3 @@
+Added 90° right and 90° left camera rotation buttons next to the capture controls.
+Saved the selected camera rotation automatically so it persists across app launches.
+Applied the rotation to live preview, screenshots, and video recording for both UVC and Supercamera devices.

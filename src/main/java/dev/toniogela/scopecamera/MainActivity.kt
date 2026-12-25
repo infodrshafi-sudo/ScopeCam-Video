@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.graphics.Color
 import android.hardware.usb.UsbDevice
@@ -61,8 +63,12 @@ class MainActivity : Activity() {
     private lateinit var lockButton: ImageButton
     private lateinit var screenshotButton: ImageButton
     private lateinit var recordButton: ImageButton
+    private lateinit var rotateRightButton: ImageButton
+    private lateinit var rotateLeftButton: ImageButton
+    private lateinit var rotationLabel: TextView
     private lateinit var captureControls: LinearLayout
 
+    @Volatile private var rotationDegrees = 0
     @Volatile private var isRecording = false
     @Volatile private var recordingMode: RecordingMode? = null
     private var uvcRecordingFile: File? = null
@@ -87,6 +93,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         usb = getSystemService(UsbManager::class.java)
+        rotationDegrees = CameraRotation.normalize(
+            getSharedPreferences(CameraRotation.PREFS_NAME, MODE_PRIVATE)
+                .getInt(CameraRotation.KEY_ROTATION_DEGREES, 0)
+        )
 
         uvcView = AspectRatioSurfaceView(this).apply { visibility = View.GONE }
         imageView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }
@@ -103,7 +113,7 @@ class MainActivity : Activity() {
             setBackgroundColor(0x99000000.toInt())
             setImageResource(R.drawable.ic_photo_camera)
             contentDescription = "Capture screenshot"
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             visibility = View.GONE
             setOnClickListener { takeScreenshot() }
         }
@@ -111,15 +121,41 @@ class MainActivity : Activity() {
             setBackgroundColor(0x99000000.toInt())
             setImageResource(R.drawable.ic_record)
             contentDescription = "Start video recording"
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             visibility = View.GONE
             setOnClickListener { toggleVideoRecording() }
+        }
+        rotateRightButton = ImageButton(this).apply {
+            setBackgroundColor(0x99000000.toInt())
+            setImageResource(R.drawable.ic_rotate_right)
+            contentDescription = "Rotate camera 90 degrees right"
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            visibility = View.GONE
+            setOnClickListener { rotateCamera(clockwise = true) }
+        }
+        rotateLeftButton = ImageButton(this).apply {
+            setBackgroundColor(0x99000000.toInt())
+            setImageResource(R.drawable.ic_rotate_left)
+            contentDescription = "Rotate camera 90 degrees left"
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            visibility = View.GONE
+            setOnClickListener { rotateCamera(clockwise = false) }
+        }
+        rotationLabel = TextView(this).apply {
+            setTextColor(0xD9FFFFFF.toInt())
+            textSize = 11f
+            gravity = Gravity.CENTER
+            text = "${rotationDegrees}°"
+            visibility = View.GONE
         }
         captureControls = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             orientation = LinearLayout.VERTICAL
-            addView(screenshotButton, LinearLayout.LayoutParams(dp(56), dp(56)).apply { bottomMargin = dp(18) })
-            addView(recordButton, LinearLayout.LayoutParams(dp(56), dp(56)))
+            addView(screenshotButton, LinearLayout.LayoutParams(dp(52), dp(52)).apply { bottomMargin = dp(10) })
+            addView(recordButton, LinearLayout.LayoutParams(dp(52), dp(52)).apply { bottomMargin = dp(16) })
+            addView(rotateRightButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(10) })
+            addView(rotateLeftButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(4) })
+            addView(rotationLabel, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
             visibility = View.GONE
         }
         val controls = LinearLayout(this).apply {
@@ -217,6 +253,7 @@ class MainActivity : Activity() {
     private fun startUvc() {
         if (uvc == null) uvc = CameraHelper().apply {
             setStateCallback(uvcCallback)
+            setPreviewConfig(getPreviewConfig().setRotation(rotationDegrees))
             // Video is intentionally silent; no microphone permission or audio track is used.
             setVideoCaptureConfig(
                 getVideoCaptureConfig()
@@ -266,8 +303,7 @@ class MainActivity : Activity() {
                     // Decode off the USB thread so reads never stall; frames arriving mid-decode replace the pending one.
                     if (pendingJpeg.getAndSet(jpeg) == null) decoder.post {
                         val next = pendingJpeg.getAndSet(null) ?: return@post
-                        // ponytail: new Bitmap per frame; reuse via inBitmap if GC stutters show up
-                        BitmapFactory.decodeByteArray(next, 0, next.size)?.let { runOnUiThread { imageView.setImageBitmap(it) } }
+                        renderSupercameraFrame(next)
                     }
                 },
                 // The camera's frames are already JPEGs: save the pressed one as is.
@@ -323,8 +359,9 @@ class MainActivity : Activity() {
                 ?: sizes.firstOrNull()
 
             bestSize?.takeIf { !same(it, h.previewSize) }?.let(h::setPreviewSize)
+            h.setPreviewConfig(h.previewConfig.setRotation(rotationDegrees))
             h.startPreview()
-            h.previewSize?.let { uvcView.setAspectRatio(it.width, it.height) }
+            applyUvcAspectRatio(h.previewSize)
             h.addSurface(uvcView.holder.surface, false)
             // UVC still-image button; state 1 = pressed, 0 = released.
             h.setButtonCallback { _, state -> if (state == 1) runOnUiThread(::takeUvcPhoto) }
@@ -362,7 +399,7 @@ class MainActivity : Activity() {
                 h.stopPreview()
                 h.setPreviewSize(size)
                 h.startPreview()
-                uvcView.setAspectRatio(size.width, size.height)
+                applyUvcAspectRatio(size)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
@@ -446,7 +483,7 @@ class MainActivity : Activity() {
         }
         val file = newTemporaryVideoFile()
         try {
-            val recorder = JpegVideoRecorder(file, firstFrame) { result ->
+            val recorder = JpegVideoRecorder(file, firstFrame, rotationDegrees) { result ->
                 runOnUiThread {
                     superVideoRecorder = null
                     recordingMode = null
@@ -520,10 +557,59 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun rotateCamera(clockwise: Boolean) {
+        rotationDegrees = if (clockwise) {
+            CameraRotation.rotateRight(rotationDegrees)
+        } else {
+            CameraRotation.rotateLeft(rotationDegrees)
+        }
+        getSharedPreferences(CameraRotation.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putInt(CameraRotation.KEY_ROTATION_DEGREES, rotationDegrees)
+            .apply()
+        rotationLabel.text = "${rotationDegrees}°"
+        uvc?.let { h ->
+            h.setPreviewConfig(h.previewConfig.setRotation(rotationDegrees))
+            applyUvcAspectRatio(h.previewSize)
+        }
+        if (superCam != null) {
+            lastJpeg?.let { jpeg -> decoder.post { renderSupercameraFrame(jpeg) } }
+        }
+    }
+
+    private fun applyUvcAspectRatio(size: Size?) {
+        size ?: return
+        val swapped = CameraRotation.swapsDimensions(rotationDegrees)
+        uvcView.setAspectRatio(
+            if (swapped) size.height else size.width,
+            if (swapped) size.width else size.height,
+        )
+    }
+
+    private fun renderSupercameraFrame(jpeg: ByteArray) {
+        val angle = rotationDegrees
+        // ponytail: new Bitmap per frame; reuse via inBitmap if GC stutters show up
+        val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
+        val display = rotateBitmap(decoded, angle)
+        if (display !== decoded) decoded.recycle()
+        runOnUiThread { imageView.setImageBitmap(display) }
+    }
+
+    private fun rotateBitmap(bitmap: Bitmap, degrees: Int): Bitmap {
+        val normalized = CameraRotation.normalize(degrees)
+        if (normalized == 0) return bitmap
+        val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
     private fun showCaptureControls(visible: Boolean) {
-        captureControls.visibility = if (visible) View.VISIBLE else View.GONE
-        screenshotButton.visibility = if (visible) View.VISIBLE else View.GONE
-        recordButton.visibility = if (visible) View.VISIBLE else View.GONE
+        val visibility = if (visible) View.VISIBLE else View.GONE
+        captureControls.visibility = visibility
+        screenshotButton.visibility = visibility
+        recordButton.visibility = visibility
+        rotateRightButton.visibility = visibility
+        rotateLeftButton.visibility = visibility
+        rotationLabel.visibility = visibility
         updateRecordingButton()
     }
 
@@ -551,9 +637,26 @@ class MainActivity : Activity() {
     }
 
     private fun saveJpeg(jpeg: ByteArray) {
+        val angle = rotationDegrees
         val saved = runCatching {
             val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, photoValues())!!
-            contentResolver.openOutputStream(uri)!!.use { it.write(jpeg) }
+            contentResolver.openOutputStream(uri)!!.use { stream ->
+                if (angle == 0) {
+                    stream.write(jpeg)
+                } else {
+                    val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                        ?: throw IOException("Could not decode camera frame")
+                    val rotated = rotateBitmap(decoded, angle)
+                    try {
+                        if (!rotated.compress(Bitmap.CompressFormat.JPEG, 95, stream)) {
+                            throw IOException("Could not encode rotated JPEG")
+                        }
+                    } finally {
+                        if (rotated !== decoded) rotated.recycle()
+                        decoded.recycle()
+                    }
+                }
+            }
         }
         runOnUiThread { toast(if (saved.isSuccess) "Photo saved" else "Photo failed: ${saved.exceptionOrNull()?.message}") }
     }

@@ -18,8 +18,9 @@ A minimal Android USB camera viewer based on the uploaded ScopeCam 1.0 source pr
 
 - **Screenshot:** saves a JPEG image to `Pictures/ScopeCam`.
 - **Video:** tap the red record control to start and tap the stop control to finish. Saves a silent MP4 video to `Movies/ScopeCam`.
+- **Rotate 90° right / left:** two buttons next to the capture controls rotate the camera view in 90° steps (`0°`, `90°`, `180°`, `270°`), with the current angle displayed below them. The selected rotation is saved automatically and restored the next time you open the app. Rotation applies to live preview, saved photos, and video recording for both UVC and Supercamera devices.
 
-Video recording does not request microphone permission and does not include an audio track. UVC cameras use the UVCAndroid video-capture pipeline. The proprietary Supercamera JPEG stream is encoded to H.264/MP4 by the app.
+Video recording does not request microphone permission and does not include an audio track. UVC cameras use the UVCAndroid video-capture pipeline (with OpenGL ES preview/capture rotation). The proprietary Supercamera JPEG stream is encoded to H.264/MP4 by the app.
 
 ## Build an APK using GitHub (no Android Studio required)
 
