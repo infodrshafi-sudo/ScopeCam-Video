@@ -1,0 +1,4 @@
+Moved camera rotation out of the main screen into a dedicated Calibration screen opened from the button below Record.
+Main capture panel now shows only Capture, Record, and Calibration.
+Added 0–360° rotation slider, exact degree input, -90°/-1°/+1°/+90° step buttons, horizontal and vertical flip toggles, reset, cancel, and save.
+Calibration settings persist across app launches and apply to live preview, photos, and videos for both UVC and Supercamera devices.

@@ -5,28 +5,31 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Surface
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
-import android.os.Handler
-import android.os.HandlerThread
+import kotlin.math.roundToInt
 
 /**
- * Records the JPEG frames produced by the non-UVC Geek Szitman camera protocol as a silent MP4.
- * Frames are drawn to a MediaCodec input surface and encoded as H.264. Work is kept off the USB
- * reader thread; if encoding falls behind, the newest frame replaces the pending frame.
+ * Records either JPEG frames (Supercamera) or raw Bitmaps (calibrated UVC preview) into a silent MP4.
+ * Applies arbitrary 0–360° rotation plus horizontal/vertical flip on the encoder input Surface canvas.
+ * Work runs off the camera/UI thread; if encoding falls behind, the newest frame replaces the pending one.
  */
-class JpegVideoRecorder(
+class JpegVideoRecorder private constructor(
     private val outputFile: File,
-    firstFrame: ByteArray,
-    rotationDegrees: Int = 0,
+    srcWidth: Int,
+    srcHeight: Int,
+    calibration: CameraCalibration,
     private val onFinished: (Result<File>) -> Unit,
 ) {
-    private val rotation = CameraRotation.normalize(rotationDegrees)
+    private val calibration = calibration.normalized()
     private val width: Int
     private val height: Int
     private val codec: MediaCodec
@@ -34,7 +37,7 @@ class JpegVideoRecorder(
     private val muxer: MediaMuxer
     private val workerThread = HandlerThread("scope-video-encoder").apply { start() }
     private val worker = Handler(workerThread.looper)
-    private val pendingFrame = AtomicReference<ByteArray?>()
+    private val pendingFrame = AtomicReference<PendingFrame?>()
     private val stateLock = Any()
     private var workerScheduled = false
     private var acceptingFrames = true
@@ -42,14 +45,19 @@ class JpegVideoRecorder(
     private var videoTrack = -1
     private var callbackSent = false
 
+    private sealed class PendingFrame {
+        class Jpeg(val bytes: ByteArray) : PendingFrame()
+        class RawBitmap(val bitmap: Bitmap) : PendingFrame()
+    }
+
     init {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(firstFrame, 0, firstFrame.size, bounds)
-        require(bounds.outWidth > 1 && bounds.outHeight > 1) { "Cannot read camera frame dimensions" }
-        val swapped = CameraRotation.swapsDimensions(rotation)
-        width = (if (swapped) bounds.outHeight else bounds.outWidth) and -2
-        height = (if (swapped) bounds.outWidth else bounds.outHeight) and -2
-        require(width > 0 && height > 0) { "Invalid camera frame dimensions" }
+        require(srcWidth > 1 && srcHeight > 1) { "Invalid camera frame dimensions" }
+        val (boundW, boundH) = this.calibration.transformedBounds(srcWidth.toFloat(), srcHeight.toFloat())
+        val maxSide = 1920f
+        val scale = if (maxOf(boundW, boundH) > maxSide) maxSide / maxOf(boundW, boundH) else 1f
+        width = (boundW * scale).roundToInt().coerceAtLeast(2) and -2
+        height = (boundH * scale).roundToInt().coerceAtLeast(2) and -2
+        require(width > 0 && height > 0) { "Invalid output video dimensions" }
         outputFile.parentFile?.mkdirs()
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
@@ -58,30 +66,58 @@ class JpegVideoRecorder(
             setInteger(MediaFormat.KEY_FRAME_RATE, 20)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
-        codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        inputSurface = codec.createInputSurface()
-        muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        codec.start()
-        offerFrame(firstFrame)
+        val createdCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        var createdSurface: Surface? = null
+        var createdMuxer: MediaMuxer? = null
+        try {
+            createdCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            createdSurface = createdCodec.createInputSurface()
+            createdMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            createdCodec.start()
+        } catch (error: Throwable) {
+            runCatching { createdCodec.release() }
+            runCatching { createdSurface?.release() }
+            runCatching { createdMuxer?.release() }
+            workerThread.quitSafely()
+            throw error
+        }
+        codec = createdCodec
+        inputSurface = createdSurface!!
+        muxer = createdMuxer!!
     }
 
     fun offerFrame(jpeg: ByteArray) {
+        enqueueFrame(PendingFrame.Jpeg(jpeg))
+    }
+
+    /**
+     * Takes ownership of [bitmap] and recycles it after encoding (or immediately if dropped).
+     */
+    fun offerBitmap(bitmap: Bitmap) {
+        enqueueFrame(PendingFrame.RawBitmap(bitmap))
+    }
+
+    private fun enqueueFrame(frame: PendingFrame) {
+        var dropped: PendingFrame? = null
         synchronized(stateLock) {
-            if (!acceptingFrames) return
-            pendingFrame.set(jpeg)
+            if (!acceptingFrames) {
+                recycleIfBitmap(frame)
+                return
+            }
+            dropped = pendingFrame.getAndSet(frame)
             if (!workerScheduled) {
                 workerScheduled = true
                 worker.post(::processPendingFrames)
             }
         }
+        dropped?.let(::recycleIfBitmap)
     }
 
     private fun processPendingFrames() {
         while (true) {
-            val jpeg = pendingFrame.getAndSet(null) ?: break
+            val next = pendingFrame.getAndSet(null) ?: break
             try {
-                writeFrame(jpeg)
+                writeFrame(next)
             } catch (error: Throwable) {
                 stopWithError(error)
                 return
@@ -96,32 +132,28 @@ class JpegVideoRecorder(
         }
     }
 
-    private fun writeFrame(jpeg: ByteArray) {
-        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
+    private fun writeFrame(frame: PendingFrame) {
+        val bitmap = when (frame) {
+            is PendingFrame.Jpeg -> BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size) ?: return
+            is PendingFrame.RawBitmap -> frame.bitmap
+        }
         var canvas: Canvas? = null
         try {
             canvas = inputSurface.lockCanvas(null)
             canvas.drawColor(Color.BLACK)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            val srcW = bitmap.width.toFloat()
+            val srcH = bitmap.height.toFloat()
+            val (boundW, boundH) = calibration.transformedBounds(srcW, srcH)
+            val fit = minOf(width / boundW, height / boundH)
+            val sx = if (calibration.flipHorizontal) -fit else fit
+            val sy = if (calibration.flipVertical) -fit else fit
+
             canvas.save()
-            when (rotation) {
-                90 -> {
-                    canvas.translate(width.toFloat(), 0f)
-                    canvas.rotate(90f)
-                    canvas.drawBitmap(bitmap, null, android.graphics.Rect(0, 0, height, width), paint)
-                }
-                180 -> {
-                    canvas.translate(width.toFloat(), height.toFloat())
-                    canvas.rotate(180f)
-                    canvas.drawBitmap(bitmap, null, android.graphics.Rect(0, 0, width, height), paint)
-                }
-                270 -> {
-                    canvas.translate(0f, height.toFloat())
-                    canvas.rotate(270f)
-                    canvas.drawBitmap(bitmap, null, android.graphics.Rect(0, 0, height, width), paint)
-                }
-                else -> canvas.drawBitmap(bitmap, null, android.graphics.Rect(0, 0, width, height), paint)
-            }
+            canvas.translate(width / 2f, height / 2f)
+            canvas.rotate(calibration.rotationDegrees)
+            canvas.scale(sx, sy)
+            canvas.drawBitmap(bitmap, null, RectF(-srcW / 2f, -srcH / 2f, srcW / 2f, srcH / 2f), paint)
             canvas.restore()
         } finally {
             if (canvas != null) inputSurface.unlockCanvasAndPost(canvas)
@@ -134,9 +166,7 @@ class JpegVideoRecorder(
         synchronized(stateLock) {
             if (!acceptingFrames) return
             acceptingFrames = false
-            worker.post {
-                finishRecording(null)
-            }
+            worker.post { finishRecording(null) }
         }
     }
 
@@ -151,7 +181,9 @@ class JpegVideoRecorder(
     private fun finishRecording(previousError: Throwable?) {
         var failure = previousError
         try {
-            pendingFrame.getAndSet(null)?.let(::writeFrame)
+            pendingFrame.getAndSet(null)?.let { frame ->
+                if (failure == null) writeFrame(frame) else recycleIfBitmap(frame)
+            }
             if (failure == null) {
                 codec.signalEndOfInputStream()
                 drainEncoder(endOfStream = true)
@@ -164,6 +196,7 @@ class JpegVideoRecorder(
             runCatching { inputSurface.release() }
             runCatching { if (muxerStarted) muxer.stop() }
             runCatching { muxer.release() }
+            pendingFrame.getAndSet(null)?.let(::recycleIfBitmap)
         }
 
         if (!callbackSent) {
@@ -206,6 +239,40 @@ class JpegVideoRecorder(
                     codec.releaseOutputBuffer(index, false)
                     if (isEnd) return
                 }
+            }
+        }
+    }
+
+    private fun recycleIfBitmap(frame: PendingFrame) {
+        if (frame is PendingFrame.RawBitmap && !frame.bitmap.isRecycled) {
+            frame.bitmap.recycle()
+        }
+    }
+
+    companion object {
+        fun fromJpeg(
+            outputFile: File,
+            firstFrame: ByteArray,
+            calibration: CameraCalibration,
+            onFinished: (Result<File>) -> Unit,
+        ): JpegVideoRecorder {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(firstFrame, 0, firstFrame.size, bounds)
+            require(bounds.outWidth > 1 && bounds.outHeight > 1) { "Cannot read camera frame dimensions" }
+            return JpegVideoRecorder(outputFile, bounds.outWidth, bounds.outHeight, calibration, onFinished).apply {
+                offerFrame(firstFrame)
+            }
+        }
+
+        fun fromBitmap(
+            outputFile: File,
+            firstBitmap: Bitmap,
+            calibration: CameraCalibration,
+            onFinished: (Result<File>) -> Unit,
+        ): JpegVideoRecorder {
+            require(firstBitmap.width > 1 && firstBitmap.height > 1) { "Cannot read camera frame dimensions" }
+            return JpegVideoRecorder(outputFile, firstBitmap.width, firstBitmap.height, calibration, onFinished).apply {
+                offerBitmap(firstBitmap)
             }
         }
     }
